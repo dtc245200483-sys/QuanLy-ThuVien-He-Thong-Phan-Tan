@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using Ticket.Api.Messaging;
 using Ticket.Shared.Data;
 using Ticket.Shared.DTOs;
 using Ticket.Shared.Entities;
@@ -9,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Ticket.Api.Tests;
 
@@ -157,5 +159,120 @@ public class TicketApiTests : IClassFixture<TicketApiFactory>
         var updatedEvent = await _client.GetFromJsonAsync<EventDetailDto>($"/events/{SecondEventId}");
         Assert.NotNull(updatedEvent);
         Assert.Equal(updatedEvent.TotalTickets, updatedEvent.AvailableTickets);
+    }
+
+    [Fact]
+    public async Task GetHealth_ReturnsOk()
+    {
+        var response = await _client.GetAsync("/health");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+}
+
+public class OutboxPublisherWorkerTests
+{
+    private sealed class StubPublisher(bool shouldFail) : IRabbitMqPublisher
+    {
+        public List<Guid> PublishedIds { get; } = [];
+
+        public Task PublishJsonAsync(
+            string exchange,
+            string routingKey,
+            Guid messageId,
+            string correlationId,
+            string jsonPayload,
+            CancellationToken cancellationToken = default)
+        {
+            if (shouldFail)
+            {
+                throw new InvalidOperationException("RabbitMQ broker unreachable.");
+            }
+
+            PublishedIds.Add(messageId);
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task PublishPendingBatchAsync_MarksPublished_WhenConfirmed()
+    {
+        var dbName = $"OutboxOk_{Guid.NewGuid():N}";
+        var services = new ServiceCollection()
+            .AddDbContext<TicketingDbContext>(opt => opt.UseInMemoryDatabase(dbName))
+            .BuildServiceProvider();
+
+        var messageId = Guid.NewGuid();
+        using (var scope = services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TicketingDbContext>();
+            db.OutboxMessages.Add(new OutboxMessage
+            {
+                Id = messageId,
+                EventType = "BookingRequestedEvent",
+                Payload = "{}",
+                CorrelationId = "corr-1"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var publisher = new StubPublisher(shouldFail: false);
+        var worker = new OutboxPublisherWorker(
+            services.GetRequiredService<IServiceScopeFactory>(),
+            publisher,
+            NullLogger<OutboxPublisherWorker>.Instance);
+
+        var count = await worker.PublishPendingBatchAsync(CancellationToken.None);
+
+        Assert.Equal(1, count);
+        Assert.Single(publisher.PublishedIds);
+
+        using (var scope = services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TicketingDbContext>();
+            var saved = await db.OutboxMessages.FirstAsync(m => m.Id == messageId);
+            Assert.NotNull(saved.PublishedAt);
+            Assert.Null(saved.LastError);
+        }
+    }
+
+    [Fact]
+    public async Task PublishPendingBatchAsync_RecordsRetryAndKeepsUnpublished_WhenBrokerDown()
+    {
+        var dbName = $"OutboxFail_{Guid.NewGuid():N}";
+        var services = new ServiceCollection()
+            .AddDbContext<TicketingDbContext>(opt => opt.UseInMemoryDatabase(dbName))
+            .BuildServiceProvider();
+
+        var messageId = Guid.NewGuid();
+        using (var scope = services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TicketingDbContext>();
+            db.OutboxMessages.Add(new OutboxMessage
+            {
+                Id = messageId,
+                EventType = "BookingRequestedEvent",
+                Payload = "{}",
+                CorrelationId = "corr-2"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var publisher = new StubPublisher(shouldFail: true);
+        var worker = new OutboxPublisherWorker(
+            services.GetRequiredService<IServiceScopeFactory>(),
+            publisher,
+            NullLogger<OutboxPublisherWorker>.Instance);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            worker.PublishPendingBatchAsync(CancellationToken.None));
+
+        using (var scope = services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<TicketingDbContext>();
+            var saved = await db.OutboxMessages.FirstAsync(m => m.Id == messageId);
+            Assert.Null(saved.PublishedAt);
+            Assert.Equal(1, saved.RetryCount);
+            Assert.Contains("unreachable", saved.LastError);
+        }
     }
 }

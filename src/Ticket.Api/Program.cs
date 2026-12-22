@@ -1,6 +1,8 @@
 using Ticket.Api.Endpoints;
+using Ticket.Api.Messaging;
 using Ticket.Api.Middleware;
 using Ticket.Shared.Data;
+using Ticket.Shared.Messaging;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi;
 
@@ -19,6 +21,16 @@ builder.Services.AddDbContext<TicketingDbContext>(options =>
             maxRetryCount: 5,
             maxRetryDelay: TimeSpan.FromSeconds(10),
             errorNumbersToAdd: null)));
+
+builder.Services.Configure<RabbitMqOptions>(
+    builder.Configuration.GetSection(RabbitMqOptions.SectionName));
+builder.Services.AddSingleton<IRabbitMqPublisher, RabbitMqPublisher>();
+
+if (builder.Configuration.GetValue("Outbox:Enabled", true) &&
+    !builder.Environment.IsEnvironment("Testing"))
+{
+    builder.Services.AddHostedService<OutboxPublisherWorker>();
+}
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
@@ -41,7 +53,7 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
-await SeedDatabaseAsync(app);
+await SeedDatabaseWithRetryAsync(app);
 
 app.UseCors();
 app.UseMiddleware<CorrelationIdMiddleware>();
@@ -56,26 +68,52 @@ if (app.Configuration.GetValue("Swagger:Enabled", true))
 }
 
 app.MapGet("/", () => Results.Redirect("/swagger")).ExcludeFromDescription();
+app.MapGet("/health", async (TicketingDbContext db, CancellationToken ct) =>
+{
+    var canConnect = await db.Database.CanConnectAsync(ct);
+    return canConnect
+        ? Results.Ok(new { status = "Healthy", database = "Connected" })
+        : Results.Json(new { status = "Unhealthy", database = "Disconnected" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+})
+.WithTags("Health")
+.WithSummary("Kiểm tra tình trạng kết nối cơ sở dữ liệu");
+
 app.MapEventEndpoints();
 app.MapUserEndpoints();
 app.MapBookingEndpoints();
 
 app.Run();
 
-static async Task SeedDatabaseAsync(WebApplication app)
+static async Task SeedDatabaseWithRetryAsync(WebApplication app)
 {
+    const int maxAttempts = 10;
+    var retryDelay = TimeSpan.FromSeconds(3);
+
     using var scope = app.Services.CreateScope();
     var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("DatabaseSeeder");
     var db = scope.ServiceProvider.GetRequiredService<TicketingDbContext>();
 
-    try
+    for (var attempt = 1; attempt <= maxAttempts; attempt++)
     {
-        await DatabaseSeeder.SeedAsync(db);
-        logger.LogInformation("Database initialized and seeded successfully.");
-    }
-    catch (Exception ex)
-    {
-        logger.LogWarning(ex, "Could not seed database on startup. Ensure SQL Server is running and reachable.");
+        try
+        {
+            await DatabaseSeeder.SeedAsync(db);
+            logger.LogInformation("Database initialized and seeded successfully.");
+            return;
+        }
+        catch (Exception ex) when (attempt < maxAttempts && !app.Environment.IsEnvironment("Testing"))
+        {
+            logger.LogWarning(
+                ex,
+                "Database seed attempt {Attempt}/{MaxAttempts} failed. Retrying in {DelaySeconds}s...",
+                attempt, maxAttempts, retryDelay.TotalSeconds);
+            await Task.Delay(retryDelay);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not seed database after {Attempts} attempts.", attempt);
+            return;
+        }
     }
 }
 
