@@ -42,6 +42,9 @@ public class TicketingDbContext(DbContextOptions<TicketingDbContext> options) : 
             entity.HasIndex(b => b.UserId);
             entity.HasIndex(b => b.Status);
             entity.HasIndex(b => b.CorrelationId);
+            entity.HasIndex(b => new { b.UserId, b.EventId })
+                .IsUnique()
+                .HasFilter("[Status] = 'Pending'");
 
             entity.HasOne(b => b.Event)
                 .WithMany(e => e.Bookings)

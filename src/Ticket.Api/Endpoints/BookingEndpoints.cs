@@ -5,6 +5,7 @@ using Ticket.Shared.Contracts;
 using Ticket.Shared.Data;
 using Ticket.Shared.DTOs;
 using Ticket.Shared.Entities;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
 namespace Ticket.Api.Endpoints;
@@ -101,7 +102,22 @@ public static class BookingEndpoints
 
             await db.Bookings.AddAsync(booking, ct);
             await db.OutboxMessages.AddAsync(outboxMessage, ct);
-            await db.SaveChangesAsync(ct);
+
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException ex) when (IsUniqueConstraintViolation(ex))
+            {
+                logger.LogWarning(
+                    "Concurrent duplicate pending booking rejected by unique index for Event {EventId} and User {UserId} (CorrelationId: {CorrelationId})",
+                    request.EventId, request.UserId, correlationId);
+
+                return Results.Conflict(new
+                {
+                    error = "Người dùng đang có yêu cầu đặt vé ở trạng thái Pending cho sự kiện này."
+                });
+            }
 
             logger.LogInformation(
                 "Created booking {BookingId} ({Quantity} ticket(s)) for Event {EventId} and User {UserId} with status Pending (CorrelationId: {CorrelationId})",
@@ -206,5 +222,18 @@ public static class BookingEndpoints
         .Produces(StatusCodes.Status409Conflict);
 
         return app;
+    }
+
+    private static bool IsUniqueConstraintViolation(DbUpdateException ex)
+    {
+        for (Exception? current = ex.InnerException; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sqlEx && (sqlEx.Number == 2601 || sqlEx.Number == 2627))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
