@@ -61,6 +61,26 @@ services:
     networks:
       - ticketing-net
 
+  booking-worker:
+    build:
+      context: .
+      dockerfile: src/Booking.Worker/Dockerfile
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      DOTNET_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: Server=sqlserver,1433;Database=TicketingDb;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True;Encrypt=False
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Port: 5672
+      RabbitMq__UserName: ${RABBITMQ_USER}
+      RabbitMq__Password: ${RABBITMQ_PASS}
+    restart: unless-stopped
+    networks:
+      - ticketing-net
+
 volumes:
   sqlserver_data:
   rabbitmq_data:
