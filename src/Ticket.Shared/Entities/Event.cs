@@ -26,7 +26,6 @@ public class Event
 
     public decimal Price { get; set; }
 
-    [Timestamp]
     public byte[] RowVersion { get; set; } = [];
 
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;

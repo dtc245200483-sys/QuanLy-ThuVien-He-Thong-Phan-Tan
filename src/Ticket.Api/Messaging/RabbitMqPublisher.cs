@@ -86,7 +86,7 @@ public sealed class RabbitMqPublisher(
                 publisherConfirmationTrackingEnabled: true),
             cancellationToken);
 
-        await DeclareTopologyAsync(_channel, cancellationToken);
+        await RabbitMqTopology.DeclareAsync(_channel, cancellationToken);
         _topologyDeclared = true;
 
         logger.LogInformation(
@@ -94,56 +94,6 @@ public sealed class RabbitMqPublisher(
             _options.Host, _options.Port);
 
         return _channel;
-    }
-
-    private static async Task DeclareTopologyAsync(IChannel channel, CancellationToken cancellationToken)
-    {
-        await channel.ExchangeDeclareAsync(
-            exchange: RabbitMqConstants.DeadLetterExchange,
-            type: ExchangeType.Direct,
-            durable: true,
-            autoDelete: false,
-            cancellationToken: cancellationToken);
-
-        await channel.QueueDeclareAsync(
-            queue: RabbitMqConstants.DeadLetterQueue,
-            durable: true,
-            exclusive: false,
-            autoDelete: false,
-            cancellationToken: cancellationToken);
-
-        await channel.QueueBindAsync(
-            queue: RabbitMqConstants.DeadLetterQueue,
-            exchange: RabbitMqConstants.DeadLetterExchange,
-            routingKey: RabbitMqConstants.DeadLetterRoutingKey,
-            cancellationToken: cancellationToken);
-
-        await channel.ExchangeDeclareAsync(
-            exchange: RabbitMqConstants.ExchangeName,
-            type: ExchangeType.Direct,
-            durable: true,
-            autoDelete: false,
-            cancellationToken: cancellationToken);
-
-        var queueArgs = new Dictionary<string, object?>
-        {
-            ["x-dead-letter-exchange"] = RabbitMqConstants.DeadLetterExchange,
-            ["x-dead-letter-routing-key"] = RabbitMqConstants.DeadLetterRoutingKey
-        };
-
-        await channel.QueueDeclareAsync(
-            queue: RabbitMqConstants.BookingQueue,
-            durable: true,
-            exclusive: false,
-            autoDelete: false,
-            arguments: queueArgs,
-            cancellationToken: cancellationToken);
-
-        await channel.QueueBindAsync(
-            queue: RabbitMqConstants.BookingQueue,
-            exchange: RabbitMqConstants.ExchangeName,
-            routingKey: RabbitMqConstants.BookingRoutingKey,
-            cancellationToken: cancellationToken);
     }
 
     private async Task ResetConnectionAsync()

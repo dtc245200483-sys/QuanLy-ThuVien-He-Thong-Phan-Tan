@@ -22,6 +22,15 @@ public class TicketingDbContext(DbContextOptions<TicketingDbContext> options) : 
             entity.Property(e => e.Title).IsRequired();
             entity.Property(e => e.Venue).IsRequired();
             entity.Property(e => e.Price).HasPrecision(18, 2);
+
+            if (Database.IsSqlServer())
+            {
+                entity.Property(e => e.RowVersion).IsRowVersion();
+            }
+            else
+            {
+                entity.Ignore(e => e.RowVersion);
+            }
         });
 
         modelBuilder.Entity<User>(entity =>
