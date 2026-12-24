@@ -71,12 +71,23 @@ app.MapGet("/", () => Results.Redirect("/swagger")).ExcludeFromDescription();
 app.MapGet("/health", async (TicketingDbContext db, CancellationToken ct) =>
 {
     var canConnect = await db.Database.CanConnectAsync(ct);
-    return canConnect
-        ? Results.Ok(new { status = "Healthy", database = "Connected" })
-        : Results.Json(new { status = "Unhealthy", database = "Disconnected" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    if (!canConnect)
+    {
+        return Results.Json(
+            new { status = "Unhealthy", database = "Disconnected" },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    var pendingOutbox = await db.OutboxMessages.CountAsync(m => m.PublishedAt == null, ct);
+    return Results.Ok(new
+    {
+        status = "Healthy",
+        database = "Connected",
+        pendingOutboxMessages = pendingOutbox
+    });
 })
 .WithTags("Health")
-.WithSummary("Kiểm tra tình trạng kết nối cơ sở dữ liệu");
+.WithSummary("Kiểm tra tình trạng kết nối cơ sở dữ liệu và hàng đợi Outbox");
 
 app.MapEventEndpoints();
 app.MapUserEndpoints();
